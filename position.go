@@ -18,6 +18,7 @@ type Position struct {
 type Trade struct {
 	Symbol    string
 	Side      string
+	Strategy  string
 	Price     float32
 	Quantity  float32
 	Principal float32
@@ -70,7 +71,7 @@ func (hs *Positions) TryBuy(symbol string, principal float32) (Trade, bool) {
 	hs.data[symbol] = h
 	return Trade{
 		Symbol:    symbol,
-		Side:      "BUY",
+		Side:      SideBuy,
 		Price:     h.price,
 		Quantity:  quantity,
 		Principal: principal,
@@ -94,7 +95,7 @@ func (hs *Positions) TrySell(symbol string, principal float32) (Trade, bool) {
 	hs.data[symbol] = h
 	return Trade{
 		Symbol:    symbol,
-		Side:      "SELL",
+		Side:      SideSell,
 		Price:     h.price,
 		Quantity:  quantity,
 		Principal: principal,

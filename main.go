@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	finnhub "github.com/Finnhub-Stock-API/finnhub-go/v2"
@@ -18,10 +19,11 @@ import (
 
 var candleInterval = 500
 var candleIntervalMs = time.Duration(candleInterval) * time.Millisecond
-var candleRollingWindow = 20
+var candleRollingWindow = 100
 var symbols []string
 var positions *Positions
 var initialPortfolioValue float32
+var strategies []Strategy
 
 type wsMessage struct {
 	Type string    `json:"type"`
@@ -46,6 +48,10 @@ func main() {
 	}
 
 	var err error
+	strategies, err = selectActiveStrategies()
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	db, err = sql.Open("sqlite3", "demo.db")
 	if err != nil {
@@ -68,6 +74,7 @@ func main() {
 	createTradesTableSQL := `CREATE TABLE IF NOT EXISTS trades (
 		symbol TEXT NOT NULL,
 		side TEXT NOT NULL,
+		strategy TEXT NOT NULL DEFAULT 'volume-delta',
 		timestamp BIGINT NOT NULL,
 		price REAL NOT NULL,
 		quantity REAL NOT NULL,
@@ -80,6 +87,7 @@ func main() {
 	if err != nil {
 		log.Fatal("Error creating trades table:", err)
 	}
+	ensureTradesStrategyColumn()
 
 	positions = NewPositions(map[string]Position{
 		"AAPL":  {quantity: 100},
@@ -163,6 +171,7 @@ func initScreen() {
 	// Clear screen and place cursor at top-left once.
 	fmt.Print("\033[2J\033[H")
 	fmt.Printf("Live %v ms Candles\n", candleIntervalMs.Milliseconds())
+	fmt.Printf("Strategies: %s\n", strings.Join(strategyNames(strategies), ", "))
 	fmt.Println("Symbol   Price      Delta      VolDelta    Qty")
 	for range symbols {
 		fmt.Println()
@@ -180,8 +189,8 @@ func portfolioValue() float32 {
 }
 
 func renderDashboard() {
-	// Move cursor to row 3, col 1 (first symbol line) and overwrite rows.
-	fmt.Print("\033[3;1H")
+	// Move cursor to row 4, col 1 (first symbol line) and overwrite rows.
+	fmt.Print("\033[4;1H")
 
 	for _, symbol := range symbols {
 		h, _ := positions.Get(symbol)
@@ -248,25 +257,8 @@ func candle() {
 		avgVol, errV := getAverageCandleVolume(symbol, candleRollingWindow)
 		avgDelta, errD := getAverageCandleDelta(symbol, candleRollingWindow)
 		if errV == nil && errD == nil {
-			orderPrincipal := portfolioValue() * 0.01
-			reason := fmt.Sprintf(
-				"delta=%+.4f avg_delta=%+.4f volume=%d avg_volume=%.2f",
-				delta,
-				avgDelta,
-				currentCandleVolume,
-				avgVol,
-			)
-			if delta > avgDelta && float32(currentCandleVolume) > avgVol {
-				if trade, ok := positions.TryBuy(symbol, orderPrincipal); ok {
-					insertTrade(trade, time.Now().Unix(), reason, positions.Cash, portfolioValue())
-					h, _ = positions.Get(symbol)
-				}
-			} else if delta < avgDelta && float32(currentCandleVolume) > avgVol {
-				if trade, ok := positions.TrySell(symbol, orderPrincipal); ok {
-					insertTrade(trade, time.Now().Unix(), reason, positions.Cash, portfolioValue())
-					h, _ = positions.Get(symbol)
-				}
-			}
+			runStrategies(symbol, h, currentCandleVolume, delta, avgVol, avgDelta)
+			h, _ = positions.Get(symbol)
 		}
 
 		insertCandle(symbol, time.Now().Unix(), currentCandleVolume, delta, candleInterval)
@@ -276,6 +268,47 @@ func candle() {
 		h.hasLastCandle = true
 		h.lastVolume = h.volume
 		positions.Set(symbol, h)
+	}
+}
+
+func runStrategies(symbol string, position Position, currentCandleVolume int, delta float32, avgVol float32, avgDelta float32) {
+	ctx := StrategyContext{
+		Symbol:              symbol,
+		Position:            position,
+		Delta:               delta,
+		CurrentCandleVolume: currentCandleVolume,
+		AverageDelta:        avgDelta,
+		AverageVolume:       avgVol,
+		PortfolioValue:      portfolioValue(),
+	}
+
+	for _, strategy := range strategies {
+		signal := strategy.Evaluate(ctx)
+		if !signal.ShouldTrade() {
+			continue
+		}
+
+		var (
+			trade Trade
+			ok    bool
+		)
+
+		switch signal.Side {
+		case SideBuy:
+			trade, ok = positions.TryBuy(symbol, signal.Principal)
+		case SideSell:
+			trade, ok = positions.TrySell(symbol, signal.Principal)
+		}
+		if !ok {
+			continue
+		}
+
+		trade.Strategy = strategy.Name()
+		insertTrade(trade, time.Now().Unix(), signal.Reason, positions.Cash, portfolioValue())
+
+		updatedPosition, _ := positions.Get(symbol)
+		ctx.Position = updatedPosition
+		ctx.PortfolioValue = portfolioValue()
 	}
 }
 
@@ -291,6 +324,7 @@ func insertTrade(trade Trade, timestamp int64, reason string, cashAfter float32,
 	insertSQL := `INSERT INTO trades (
 		symbol,
 		side,
+		strategy,
 		timestamp,
 		price,
 		quantity,
@@ -298,11 +332,12 @@ func insertTrade(trade Trade, timestamp int64, reason string, cashAfter float32,
 		reason,
 		cash_after,
 		portfolio_value_after
-	) VALUES (?,?,?,?,?,?,?,?,?);`
+	) VALUES (?,?,?,?,?,?,?,?,?,?);`
 	_, err := db.Exec(
 		insertSQL,
 		trade.Symbol,
 		trade.Side,
+		trade.Strategy,
 		timestamp,
 		trade.Price,
 		trade.Quantity,
@@ -313,6 +348,38 @@ func insertTrade(trade Trade, timestamp int64, reason string, cashAfter float32,
 	)
 	if err != nil {
 		log.Fatal("Error inserting trade:", err)
+	}
+}
+
+func ensureTradesStrategyColumn() {
+	rows, err := db.Query("PRAGMA table_info(trades);")
+	if err != nil {
+		log.Fatal("Error inspecting trades table:", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var cid int
+		var name string
+		var columnType string
+		var notNull int
+		var defaultValue any
+		var pk int
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
+			log.Fatal("Error reading trades schema:", err)
+		}
+		if name == "strategy" {
+			return
+		}
+	}
+
+	if err = rows.Err(); err != nil {
+		log.Fatal(err)
+	}
+
+	_, err = db.Exec("ALTER TABLE trades ADD COLUMN strategy TEXT NOT NULL DEFAULT 'volume-delta';")
+	if err != nil {
+		log.Fatal("Error adding strategy column to trades table:", err)
 	}
 }
 

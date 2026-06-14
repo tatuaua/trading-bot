@@ -10,14 +10,15 @@ This is currently a paper-trading/demo project. It does not place real broker or
 - Tracks a demo portfolio across a fixed symbol list.
 - Renders a live terminal dashboard with price, price delta, volume delta, quantity, cash, and portfolio P/L.
 - Stores candle snapshots in `demo.db`.
-- Stores executed simulated trades in a `trades` ledger.
+- Stores executed simulated trades in a `trades` ledger, including the strategy that generated each trade.
 - Uses recent candle history to compare current price/volume movement against rolling averages.
+- Supports switching strategies or running several strategies at once.
 
-## Strategy
+## Strategies
 
-The bot builds candles every `500ms` and compares each symbol's current candle against the recent rolling window.
+The bot builds candles every `500ms` and evaluates the configured strategies for each symbol.
 
-It buys when:
+By default, it uses `volume-delta`, which compares each symbol's current candle against the recent rolling window. It buys when:
 
 - current price delta is above the average candle delta
 - current candle volume is above the average candle volume
@@ -27,7 +28,25 @@ It sells when:
 - current price delta is below the average candle delta
 - current candle volume is above the average candle volume
 
-Each executed trade uses about `1%` of the current portfolio value as the order size. Buy/sell quantity is calculated from:
+The available strategies are:
+
+- `volume-delta`: follows the previous default behavior and trades with about `1%` of current portfolio value.
+- `momentum`: follows positive or negative price movement when candle volume is increasing, using about `0.5%` of current portfolio value.
+- `mean-reversion`: trades opposite the rolling average delta signal when volume is above average, using about `0.5%` of current portfolio value.
+
+Edit `activeStrategyNames` in `strategies.go` to switch strategies or run more than one at the same time:
+
+```go
+var activeStrategyNames = []StrategyName{
+	StrategyVolumeDelta,
+	StrategyMomentum,
+	StrategyMeanReversion,
+}
+```
+
+Each strategy is evaluated independently for every candle. When multiple strategies produce signals for the same symbol, each strategy can place its own simulated trade.
+
+Buy/sell quantity is calculated from:
 
 ```text
 quantity = principal / current_price
@@ -50,7 +69,7 @@ symbol, timestamp, volume, delta, interval
 Stores each executed simulated trade:
 
 ```text
-symbol, side, timestamp, price, quantity, principal, reason, cash_after, portfolio_value_after
+symbol, side, strategy, timestamp, price, quantity, principal, reason, cash_after, portfolio_value_after
 ```
 
 The `reason` field records the signal values that triggered the trade, such as current delta, average delta, current volume, and average volume.
@@ -90,6 +109,7 @@ SELECT
   datetime(timestamp, 'unixepoch') AS time,
   symbol,
   side,
+  strategy,
   price,
   quantity,
   principal,
