@@ -1,15 +1,11 @@
-package main
+package strategy
 
 import "testing"
 
-func TestSelectActiveStrategiesDefaultsToVolumeDelta(t *testing.T) {
-	original := activeStrategyNames
-	activeStrategyNames = []StrategyName{StrategyVolumeDelta}
-	defer func() { activeStrategyNames = original }()
-
-	strategies, err := selectActiveStrategies()
+func TestSelectActiveDefaultsToVolumeDelta(t *testing.T) {
+	strategies, err := SelectActive([]Name{VolumeDelta})
 	if err != nil {
-		t.Fatalf("selectActiveStrategies returned error: %v", err)
+		t.Fatalf("SelectActive returned error: %v", err)
 	}
 
 	if len(strategies) != 1 {
@@ -20,21 +16,13 @@ func TestSelectActiveStrategiesDefaultsToVolumeDelta(t *testing.T) {
 	}
 }
 
-func TestSelectActiveStrategiesSupportsMultipleStrategies(t *testing.T) {
-	original := activeStrategyNames
-	activeStrategyNames = []StrategyName{
-		StrategyVolumeDelta,
-		StrategyMomentum,
-		StrategyMeanReversion,
-	}
-	defer func() { activeStrategyNames = original }()
-
-	strategies, err := selectActiveStrategies()
+func TestSelectActiveSupportsMultipleStrategies(t *testing.T) {
+	strategies, err := SelectActive([]Name{VolumeDelta, Momentum, MeanReversion})
 	if err != nil {
-		t.Fatalf("selectActiveStrategies returned error: %v", err)
+		t.Fatalf("SelectActive returned error: %v", err)
 	}
 
-	names := strategyNames(strategies)
+	names := Names(strategies)
 	expected := []string{"volume-delta", "momentum", "mean-reversion"}
 	for i := range expected {
 		if names[i] != expected[i] {
@@ -43,18 +31,14 @@ func TestSelectActiveStrategiesSupportsMultipleStrategies(t *testing.T) {
 	}
 }
 
-func TestSelectActiveStrategiesRejectsUnknownStrategy(t *testing.T) {
-	original := activeStrategyNames
-	activeStrategyNames = []StrategyName{StrategyVolumeDelta, "unknown"}
-	defer func() { activeStrategyNames = original }()
-
-	if _, err := selectActiveStrategies(); err == nil {
+func TestSelectActiveRejectsUnknownStrategy(t *testing.T) {
+	if _, err := SelectActive([]Name{VolumeDelta, "unknown"}); err == nil {
 		t.Fatal("expected unknown strategy error")
 	}
 }
 
 func TestVolumeDeltaStrategyPreservesExistingBuySignal(t *testing.T) {
-	signal := volumeDeltaStrategy{}.Evaluate(StrategyContext{
+	signal := volumeDeltaStrategy{}.Evaluate(Context{
 		Delta:               1.2,
 		CurrentCandleVolume: 200,
 		AverageDelta:        0.5,
@@ -71,7 +55,7 @@ func TestVolumeDeltaStrategyPreservesExistingBuySignal(t *testing.T) {
 }
 
 func TestMeanReversionStrategyTradesOppositeVolumeDelta(t *testing.T) {
-	signal := meanReversionStrategy{}.Evaluate(StrategyContext{
+	signal := meanReversionStrategy{}.Evaluate(Context{
 		Delta:               1.2,
 		CurrentCandleVolume: 200,
 		AverageDelta:        0.5,
